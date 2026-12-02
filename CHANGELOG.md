@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.10
+
+- Fit native breast contact with a root capsule, a middle capsule, and a tip sphere per side.
+- Provide English settings and diagnostics, and migrate settings from the previous section names.
+- Verify plugin loading and configuration migration in an isolated game copy.
+
 ## 0.3.7
 
 - Reuse native array wrappers during belly skinning and remove temporary arrays from breast sphere searches.
