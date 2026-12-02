@@ -16,6 +16,28 @@ internal sealed class BreastSurfaceIndex
     private readonly Node[] nodes;
     private Vector3[] vertices;
 
+    internal static int[] IncludeNeighbors(int vertexCount, int[] meshTriangles, IReadOnlyList<int> region)
+    {
+        var marked = new bool[vertexCount];
+        List<int> expanded = null;
+        // The narrow end of the stock mesh extends four triangle rings
+        // beyond the selected bust-weight faces, including the tip skin.
+        for (int ring = 0; ring < 4; ring++)
+        {
+            foreach (int vertex in region) marked[vertex] = true;
+            expanded = new List<int>(region.Count);
+            for (int i = 0; i < meshTriangles.Length; i += 3)
+            {
+                int a = meshTriangles[i], b = meshTriangles[i + 1], c = meshTriangles[i + 2];
+                if (!marked[a] && !marked[b] && !marked[c]) continue;
+                expanded.Add(a); expanded.Add(b); expanded.Add(c);
+            }
+            if (expanded.Count == region.Count) break;
+            region = expanded;
+        }
+        return expanded.ToArray();
+    }
+
     internal BreastSurfaceIndex(Vector3[] rest, int[] triangles)
     {
         this.triangles = triangles;
@@ -69,6 +91,36 @@ internal sealed class BreastSurfaceIndex
 
     internal float Clearance(Vector3 center)
         => Query(center, -1);
+
+    internal float Clearance(Vector3 start, Vector3 end)
+    {
+        if (nodes.Length == 0) return 0;
+        // The signed point query also rules out axes wholly outside the skin.
+        float squared = MathF.Min(Clearance(start), Clearance(end));
+        if (squared <= 0) return 0;
+        squared *= squared;
+        SearchSegment(0, start, end, Vector3.Min(start, end), Vector3.Max(start, end), ref squared);
+        return MathF.Sqrt(squared);
+    }
+
+    private void SearchSegment(int index, Vector3 start, Vector3 end, Vector3 low, Vector3 high, ref float squared)
+    {
+        ref var node = ref nodes[index];
+        var separation = Vector3.Max(Vector3.Max(node.Low - high, low - node.High), Vector3.Zero);
+        if (squared <= 0 || separation.LengthSquared() >= squared) return;
+        if (node.Count == 0)
+        {
+            SearchSegment(node.Left, start, end, low, high, ref squared);
+            SearchSegment(node.Right, start, end, low, high, ref squared);
+            return;
+        }
+        for (int i = node.Start; i < node.Start + node.Count && squared > 0; i++)
+        {
+            int triangle = order[i] * 3;
+            squared = MathF.Min(squared, BreastSurfaceFit.SegmentTriangleDistanceSquared(start, end,
+                vertices[triangles[triangle]], vertices[triangles[triangle + 1]], vertices[triangles[triangle + 2]]));
+        }
+    }
 
     // When a candidate cannot beat the current fitted radius, its exact
     // distance is unnecessary. A triangle within that radius proves this.

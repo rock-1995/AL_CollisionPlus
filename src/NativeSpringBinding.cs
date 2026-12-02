@@ -12,7 +12,7 @@ namespace ALCollisionPlus;
 // collision eligibility is generated during Init, before native jobs exist.
 internal sealed class NativeSpringBinding : IDisposable
 {
-    private static readonly Dictionary<int, (IntPtr Process, int Generation, float Depth)> PreparedProcesses = new();
+    private static readonly Dictionary<int, (IntPtr Process, int Generation)> PreparedProcesses = new();
     private static int initializationGeneration;
     private static readonly Dictionary<int, int> ParameterRevisions = new();
     private static int ownedParameterChange;
@@ -25,9 +25,9 @@ internal sealed class NativeSpringBinding : IDisposable
     private readonly HashSet<IntPtr> currentIds = new();
     private readonly List<int> ownedSlots = new();
     private NativeColliders list;
-    private CurveSerializeData originalRadius, originalLimit, ownedRadius, ownedLimit;
-    private AnimationCurve radiusCurve;
-    private float middleDepth = .5f, curveStart = float.NaN, curveTip = float.NaN;
+    private CurveSerializeData originalLimit, ownedLimit;
+    private int radiusRevision = -1;
+    private float rootRadius;
     private int verifiedTeam, verifiedGeneration;
     private bool disposed;
     private string failure, lastReportedFailure;
@@ -38,6 +38,19 @@ internal sealed class NativeSpringBinding : IDisposable
     internal bool IsReady => VerifyReady();
     internal int ParameterRevision => ParameterRevisions.TryGetValue(cloth.GetInstanceID(), out int value) ? value : 0;
     internal float TeamScale => MagicaManager.Team.teamDataArray[cloth.Process.TeamId].scaleRatio;
+    internal float RootRadius
+    {
+        get
+        {
+            int revision = ParameterRevision;
+            if (radiusRevision != revision)
+            {
+                rootRadius = MathF.Max(0, cloth.SerializeData.radius?.Evaluate(0) ?? 0);
+                radiusRevision = revision;
+            }
+            return rootRadius;
+        }
+    }
 
     // Read-only; never calls VerifyReady or changes native parameters.
     internal string DiagnosticState()
@@ -117,8 +130,7 @@ internal sealed class NativeSpringBinding : IDisposable
     private static void AddHierarchy(Transform bone, NativeTransforms bones)
     {
         if (bone == null) return;
-        // BoneSpring translates its root. The contact center is offset into the
-        // breast, so contact belongs to this root rather than a downstream point.
+        // BoneSpring applies the shared contact translation at its root.
         string name = bone.name;
         if (name.StartsWith("cf_j_bust01_", StringComparison.OrdinalIgnoreCase) && !bones.Contains(bone))
             bones.Add(bone);
@@ -128,22 +140,7 @@ internal sealed class NativeSpringBinding : IDisposable
     private static void AfterCreate(ClothProcessEX __instance, bool __state)
     {
         if (__state && __instance.cloth != null)
-            PreparedProcesses[__instance.cloth.GetInstanceID()] = (__instance.Pointer, ++initializationGeneration, RestDepth(__instance.cloth));
-    }
-
-    private static float RestDepth(MagicaCloth cloth)
-    {
-        var roots = cloth.SerializeData.rootBones;
-        if (roots == null || roots.Count == 0) return .5f;
-        var root = roots[0]; Transform middle = null, tip = null;
-        foreach (var bone in root.GetComponentsInChildren<Transform>(true))
-        {
-            if (bone.name.StartsWith("cf_j_bust02_", StringComparison.OrdinalIgnoreCase)) middle = bone;
-            if (bone.name.StartsWith("cf_y_bust02_tip_", StringComparison.OrdinalIgnoreCase)) tip = bone;
-        }
-        if (middle == null || tip == null) return .5f;
-        float a = Vector3.Distance(root.position, middle.position), b = Vector3.Distance(middle.position, tip.position);
-        return a > 0 && b > 0 ? a / (a + b) : .5f;
+            PreparedProcesses[__instance.cloth.GetInstanceID()] = (__instance.Pointer, ++initializationGeneration);
     }
 
     private static void BeforeDestroy(MagicaCloth __instance)
@@ -194,18 +191,16 @@ internal sealed class NativeSpringBinding : IDisposable
         var attributes = process.ProxyMeshContainer?.shareVirtualMesh?.attributes;
         if (attributes == null || !attributes.IsValid) return Fail("Breast spring proxy attributes are unavailable.");
         int selected = 0;
-        middleDepth = prepared.Depth;
         for (int i = 0; i < attributes.Count; i++)
         {
             byte value = attributes[i].Value;
             if ((value & 3) == 0) continue;
-            // Downstream points retain the original spring motion; this plugin
-            // selects only the root as the offset sphere's receiver.
+            // Downstream points retain the original spring motion.
             if ((value & 0x10) != 0) continue;
             selected++;
         }
         if (selected == 0) return Fail("Native breast team contains no selected collision points.");
-        if (!(middleDepth > 0 && middleDepth < 1)) middleDepth = .5f;
+        radiusRevision = -1;
         verifiedTeam = process.TeamId;
         verifiedGeneration = prepared.Generation;
         failure = null;
@@ -225,11 +220,9 @@ internal sealed class NativeSpringBinding : IDisposable
     }
 
     // Invoke at the ClothManager.ClothUpdate prefix, before transform capture and
-    // job scheduling. Inputs are WORLD distances. Magica multiplies serialized
-    // radius/limit by its team scaleRatio; compensate using the latest native
-    // ratio. A scale change is picked up on the following completed native step.
-    // Magica consumes SetParameterChange in its normal update.
-    internal bool Apply(List<ColliderComponent> ownedTargets, float radius, float limit, float? tipRadius = null)
+    // job scheduling. Magica scales the serialized limit by its team ratio.
+    // Its own root radius is used when placing the combined support plane.
+    internal bool Apply(List<ColliderComponent> ownedTargets, float limit)
     {
         if (!VerifyReady()) return false;
         desiredIds.Clear();
@@ -298,55 +291,30 @@ internal sealed class NativeSpringBinding : IDisposable
         }
         if (desiredIds.Count > 0)
         {
-            changed |= OverrideCurve(data, collision, radius / scale, limit <= 0 ? 0 : limit / scale, tipRadius / scale);
+            changed |= OverrideLimit(collision, limit <= 0 ? 0 : limit / scale);
         }
-        else changed |= RestoreCurves();
+        else changed |= RestoreLimit();
         if (changed) PublishParameters();
         lastReportedFailure = null;
         return true;
     }
 
-    private bool OverrideCurve(ClothSerializeData data, ColliderCollisionConstraint.SerializeData collision,
-        float radius, float limit, float? tipRadius)
+    private bool OverrideLimit(ColliderCollisionConstraint.SerializeData collision, float limit)
     {
         bool changed = false;
-        if (ownedRadius == null) ownedRadius = new CurveSerializeData(radius);
         if (ownedLimit == null) ownedLimit = new CurveSerializeData(limit);
-        if (data.radius == null || data.radius.Pointer != ownedRadius.Pointer)
-        { originalRadius = data.radius; data.radius = ownedRadius; changed = true; }
         if (collision.limitDistance == null || collision.limitDistance.Pointer != ownedLimit.Pointer)
         { originalLimit = collision.limitDistance; collision.limitDistance = ownedLimit; changed = true; }
-        if (tipRadius.HasValue)
-        {
-            float start = BreastSurfaceFit.CurveStart(radius, tipRadius.Value, middleDepth);
-            if (radiusCurve == null) radiusCurve = AnimationCurve.Linear(0, start, 1, tipRadius.Value);
-            if (start != curveStart || tipRadius.Value != curveTip)
-            {
-                float slope = tipRadius.Value - start;
-                radiusCurve.MoveKey(0, new Keyframe(0, start, slope, slope));
-                radiusCurve.MoveKey(1, new Keyframe(1, tipRadius.Value, slope, slope));
-                curveStart = start; curveTip = tipRadius.Value; changed = true;
-            }
-            if (ownedRadius.value != 1 || !ownedRadius.useCurve || ownedRadius.curve?.Pointer != radiusCurve.Pointer)
-            { ownedRadius.SetValue(1, radiusCurve); changed = true; }
-        }
-        else if (ownedRadius.value != radius || ownedRadius.useCurve)
-        { ownedRadius.value = radius; ownedRadius.useCurve = false; changed = true; }
         if (ownedLimit.value != limit) { ownedLimit.value = limit; changed = true; }
         return changed;
     }
 
-    private bool RestoreCurves()
+    private bool RestoreLimit()
     {
-        var data = cloth?.SerializeData;
-        if (data == null) return false;
-        bool changed = false;
-        if (ownedRadius != null && data.radius?.Pointer == ownedRadius.Pointer)
-        { data.radius = originalRadius; changed = true; }
-        var collision = data.colliderCollisionConstraint;
-        if (ownedLimit != null && collision?.limitDistance?.Pointer == ownedLimit.Pointer)
-        { collision.limitDistance = originalLimit; changed = true; }
-        return changed;
+        var collision = cloth?.SerializeData?.colliderCollisionConstraint;
+        if (ownedLimit == null || collision?.limitDistance?.Pointer != ownedLimit.Pointer) return false;
+        collision.limitDistance = originalLimit;
+        return true;
     }
 
     private bool RemoveAdditions(bool clearOwnership = true)
@@ -368,7 +336,7 @@ internal sealed class NativeSpringBinding : IDisposable
         bool changed = RemoveAdditions();
         if (cloth != null)
         {
-            changed |= RestoreCurves();
+            changed |= RestoreLimit();
             if (changed) PublishParameters();
         }
         disposed = true;

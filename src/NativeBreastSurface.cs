@@ -6,7 +6,7 @@ using NMatrix = System.Numerics.Matrix4x4;
 
 namespace ALCollisionPlus;
 
-// Snapshot the actual body only when a sphere needs fitting. The native solver
+// Snapshot the actual body only when the breast sizes need fitting. The native solver
 // continues to own animation and collision; no liquid helper is required.
 internal sealed class NativeBreastSurface : IDisposable
 {
@@ -22,7 +22,7 @@ internal sealed class NativeBreastSurface : IDisposable
     private readonly Transform[] bones;
     private readonly NMatrix[] binds, matrices;
     private readonly int[] usedBones;
-    private readonly int[] triangles, sampledVertices, leftRegion, rightRegion;
+    private readonly int[] triangles, sampledVertices;
     internal bool Ready { get; private set; }
     internal bool IsCurrent => renderer != null && renderer.sharedMesh == mesh &&
         wasVisible == (renderer.enabled && renderer.gameObject.activeInHierarchy);
@@ -59,44 +59,36 @@ internal sealed class NativeBreastSurface : IDisposable
                 return !name.Contains("bust", StringComparison.OrdinalIgnoreCase) ? 0 :
                     name.EndsWith("_L") ? -1 : name.EndsWith("_R") ? 1 : 0;
             }).ToArray();
-            var left = new List<int>(); var right = new List<int>();
             var chest = new bool[weights.Length];
             for (int i = 0; i < weights.Length; i++)
             {
-                var w = weights[i]; float l = 0, r = 0;
-                void Add(int bone, float weight)
-                {
-                    if (weight == 0) return;
-                    if (sides[bone] < 0) l += weight; else if (sides[bone] > 0) r += weight;
-                }
-                Add(w.boneIndex0,w.weight0); Add(w.boneIndex1,w.weight1);
-                Add(w.boneIndex2,w.weight2); Add(w.boneIndex3,w.weight3);
-                chest[i] = l > 0 || r > 0;
-                // Preserve the existing sphere search region's majority weight.
-                if (l > .5f) left.Add(i); if (r > .5f) right.Add(i);
+                var w = weights[i];
+                bool Influenced(int bone, float weight) => weight > 0 && sides[bone] != 0;
+                chest[i] = Influenced(w.boneIndex0,w.weight0) || Influenced(w.boneIndex1,w.weight1) ||
+                    Influenced(w.boneIndex2,w.weight2) || Influenced(w.boneIndex3,w.weight3);
             }
-            if (left.Count == 0 && right.Count == 0) continue;
             var sourceTriangles = mesh.triangles.ToArray();
             var triangles = new List<int>();
             for (int i = 0; i + 2 < sourceTriangles.Length; i += 3)
             {
                 int a = sourceTriangles[i], b = sourceTriangles[i + 1], c = sourceTriangles[i + 2];
-                // Keep breast-influenced body surface and boundary triangles.
-                // Nearby arms must not shrink the fitted sphere.
+                // Include every breast bone and the mixed-weight boundary
+                // triangles so neighboring skin can limit either axis.
                 if (!chest[a] && !chest[b] && !chest[c]) continue;
                 triangles.Add(a); triangles.Add(b); triangles.Add(c);
             }
-            return new NativeBreastSurface(renderer, mesh, triangles.ToArray(), left.ToArray(), right.ToArray());
+            if (triangles.Count > 0)
+                return new NativeBreastSurface(renderer, mesh,
+                    BreastSurfaceIndex.IncludeNeighbors(weights.Length, sourceTriangles, triangles));
         }
         return null;
     }
 
-    private NativeBreastSurface(SkinnedMeshRenderer renderer, Mesh mesh, int[] triangles, int[] left, int[] right)
+    private NativeBreastSurface(SkinnedMeshRenderer renderer, Mesh mesh, int[] triangles)
     {
         this.renderer = renderer; this.mesh = mesh; this.triangles = triangles;
         wasVisible = renderer.enabled && renderer.gameObject.activeInHierarchy;
-        leftRegion = left; rightRegion = right;
-        sampledVertices = triangles.Concat(left).Concat(right).Distinct().ToArray();
+        sampledVertices = triangles.Distinct().ToArray();
         world = new NVector[mesh.vertexCount];
         surfaceIndex = new BreastSurfaceIndex(mesh.vertices.Select(V).ToArray(), triangles);
         // Unity's BoneWeight properties cross the IL2CPP boundary. Copy them
@@ -116,13 +108,13 @@ internal sealed class NativeBreastSurface : IDisposable
     }
 
     internal string DiagnosticState() =>
-        $"source=body, renderer={CollisionTrace.Name(renderer)}, cachedMesh={CollisionTrace.Name(mesh)}, currentMesh={CollisionTrace.Name(renderer?.sharedMesh)}, vertices={world.Length}, sampledVertices={sampledVertices.Length}, triangles={triangles.Length/3}, leftRegion={leftRegion.Length}, rightRegion={rightRegion.Length}, ready={Ready}, prepareCount={PrepareCount}";
+        $"source=body, renderer={CollisionTrace.Name(renderer)}, cachedMesh={CollisionTrace.Name(mesh)}, currentMesh={CollisionTrace.Name(renderer?.sharedMesh)}, vertices={world.Length}, sampledVertices={sampledVertices.Length}, triangles={triangles.Length/3}, ready={Ready}, prepareCount={PrepareCount}";
 
     internal bool Prepare(CollisionTrace trace = null, string scope = null)
     {
         Ready = false;
         if (!IsCurrent)
-        { trace?.Write("03-SkinningPreparation", scope, "WAIT: body renderer or mesh changed"); return false; }
+        { trace?.Write("03-Skinning setup", scope, "WAIT: body renderer or mesh changed"); return false; }
         string path;
         if (mesh.blendShapeCount == 0)
         {
@@ -133,7 +125,7 @@ internal sealed class NativeBreastSurface : IDisposable
             foreach (int bone in usedBones)
             {
                 if (bones[bone] == null)
-                { trace?.Write("03-SkinningPreparation", scope, $"WAIT: body bone[{bone}] missing"); return false; }
+                { trace?.Write("03-Skinning setup", scope, $"WAIT: body bone[{bone}] missing"); return false; }
                 matrices[bone] = binds[bone] * M(bones[bone].localToWorldMatrix);
             }
             try
@@ -161,7 +153,7 @@ internal sealed class NativeBreastSurface : IDisposable
             renderer.BakeMesh(snapshot, true);
             var storage = snapshot.vertices;
             if (storage.Length != world.Length)
-            { trace?.Write("03-SkinningPreparation", scope, "WAIT: body snapshot topology changed"); return false; }
+            { trace?.Write("03-Skinning setup", scope, "WAIT: body snapshot topology changed"); return false; }
             var toWorld = M(renderer.transform.localToWorldMatrix);
             try
             {
@@ -173,20 +165,15 @@ internal sealed class NativeBreastSurface : IDisposable
         foreach (int i in sampledVertices)
         {
             if (!NativeBellyFit.Finite(world[i]))
-            { trace?.Write("03-SkinningPreparation", scope, $"FAIL body vertex={i}: non-finite position"); return false; }
+            { trace?.Write("03-Skinning setup", scope, $"FAIL body vertex={i}: non-finite position"); return false; }
         }
         surfaceIndex.Refit(world);
         PrepareCount++;
-        trace?.Write("03-SkinningPreparation", scope, $"PASS path={path}, vertices={world.Length}, sampledVertices={sampledVertices.Length}, triangles={triangles.Length/3}, prepareCount={PrepareCount}");
+        trace?.Write("03-Skinning setup", scope, $"PASS path={path}, vertices={world.Length}, sampledVertices={sampledVertices.Length}, triangles={triangles.Length/3}, prepareCount={PrepareCount}");
         Ready = true; return true;
     }
 
-    internal BreastSurfaceFit.Sphere Fit(Transform root, Transform middle, Transform tip)
-    {
-        var q = root.rotation;
-        return BreastSurfaceFit.Fit(world, triangles, root.name.EndsWith("_L") ? leftRegion : rightRegion,
-            V(root.position), V(middle.position), V(tip.position), V(q*Vector3.right), V(q*Vector3.up), V(q*Vector3.forward), surfaceIndex.Clearance, surfaceIndex.ClearanceAbove);
-    }
+    internal BreastGeometry.Radii Measure(in BreastGeometry.Pose pose) => pose.Measure(surfaceIndex);
 
     public void Dispose()
     {

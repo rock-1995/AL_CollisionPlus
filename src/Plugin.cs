@@ -1,6 +1,9 @@
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Unity.IL2CPP;
+using Character;
+using CharacterCreation.UI.View.Body.Breast;
+using CharacterCreation.UI.View.Body.Breast.Nip;
 using HarmonyLib;
 using MagicaCloth2;
 using UnityEngine;
@@ -12,48 +15,70 @@ namespace ALCollisionPlus;
 [BepInProcess("AmanatsuLocation.exe")]
 public sealed class Plugin : BasePlugin
 {
-    public const string Id = "local.al.collisionplus", Version = "0.3.7";
+    public const string Id = "local.al.collisionplus", Version = "0.3.10";
     internal static Plugin Instance;
     private Harmony harmony;
     private CollisionDriver driver;
     internal NativeCollisionRuntime Runtime;
-    internal ConfigEntry<bool> Enabled, BreastAbdomen, BreastBody, BreastGround, BreastHair, Diagnostics, ShowStatusOverlay;
+    internal ConfigEntry<bool> Enabled, BreastAbdomen, BreastBody, BreastGround, BreastHair, EnableLogging, Diagnostics, ShowStatusOverlay;
     internal ConfigEntry<int> MaxCharacters, GroundMask;
-    internal ConfigEntry<float> RadiusScale, LimitRatio, GroundNormal;
+    internal ConfigEntry<float> RootRadiusScale, MiddleRadiusScale, TipRadiusScale, LimitRatio, GroundNormal;
+    internal BreastGeometry.Radii BreastScales => new(Positive(RootRadiusScale.Value), Positive(MiddleRadiusScale.Value), Positive(TipRadiusScale.Value));
+    internal bool DiagnosticsEnabled => EnableLogging.Value && Diagnostics.Value;
+
+    private static float Positive(float value) => float.IsFinite(value) && value > 0 ? value : 0;
 
     public override void Load()
     {
+        CollisionConfigMigration.Migrate(Config);
         Instance = this;
-        const string switches = "01 Switches / \u78b0\u649e\u5f00\u5173";
-        Enabled = Config.Bind(switches, "Enabled", true, "Enable native collisions. Disabling restores the original breast physics settings and removes colliders added by this plugin.");
-        BreastAbdomen = Config.Bind(switches, "BreastAbdomen", true, "Breast–abdomen contact. Feeds spheres that follow the belly shape into the game's breast spring solver.");
-        BreastBody = Config.Bind(switches, "BreastBody", true, "Breast contact with other body parts. Uses native spheres and capsules and their entry direction for arms, palms, legs, and other characters' breasts. Two short capsules per palm follow the hand size.");
-        BreastGround = Config.Bind(switches, "BreastGround", true, "Breast–ground contact. Finds support surfaces near the breasts and lets native plane colliders handle the response.");
-        BreastHair = Config.Bind(switches, "BreastHair", true, "Breasts can push their own character's hair and other characters' hair. Hair does not push the breasts.");
-        RadiusScale = Config.Bind("02 Native Physics / \u539f\u751f\u7269\u7406", "BreastRadiusScale", 1f,
-            NumericSetting.Description("Breast collision sphere multiplier. Values at or below 0 disable added collision. A value of 1 fits one main sphere per breast to the body mesh, with its center allowed to differ from the native bone point. The fit is measured on initialization, a body mesh change, or a native settings refresh.", 0, 2));
-        LimitRatio = Config.Bind("02 Native Physics / \u539f\u751f\u7269\u7406", "CollisionLimitHeightRatio", .06f,
-            NumericSetting.Description("Combined contact displacement limit as a fraction of character height, applied to spheres, capsules, and ground. Values at or below 0 remove this limit. Native free motion is unaffected.", .001f, .15f));
-        MaxCharacters = Config.Bind("03 Performance / \u6027\u80fd", "MaxCharacters", 4,
-            NumericSetting.Description("Maximum number of loaded high-detail characters to attach colliders to. Values at or below 0 disable added collision.", 1, 12));
-        GroundMask = Config.Bind("04 Advanced / \u9ad8\u7ea7", "GroundLayerMask", -5, "Unity layer mask for ground queries. Excludes characters and triggers.");
-        GroundNormal = Config.Bind("02C Breast Ground / \u80f8\u4e0e\u5730\u9762", "BreastGroundMinNormalY", .35f,
-            NumericSetting.Description("Minimum upward component of a support surface normal. Uses the existing configuration value.", .05f, 1));
-        Diagnostics = Config.Bind("04 Advanced / \u9ad8\u7ea7", "Diagnostics", false, "Log switches, character binding, breast sphere preparation, arm selection, contacts, native updates, and measured displacement every five seconds to BepInEx/LogOutput.log. Failed steps include their reason.");
-        ShowStatusOverlay = Config.Bind("04 Advanced / \u9ad8\u7ea7", "ShowStatusOverlay", false, "Show native collision attachment status.");
+        const string switches = CollisionConfigMigration.Switches;
+        Enabled = Config.Bind(switches, "Enabled", true, "Enable native collision. Turning this off removes the colliders added by the plugin and restores the original breast physics settings.");
+        BreastAbdomen = Config.Bind(switches, "BreastAbdomen", true, "Enable breast-to-abdomen collision. The game's breast spring solver uses a sphere fitted to the pregnant belly.");
+        BreastBody = Config.Bind(switches, "BreastBody", true, "Enable breast collision with arms, palms, legs, and other characters' breasts. Contacts use native spheres and capsules with an approach direction. Each palm uses two short capsules sized to the hand.");
+        BreastGround = Config.Bind(switches, "BreastGround", true, "Enable breast-to-ground collision. A native plane collider handles contact with nearby support surfaces.");
+        BreastHair = Config.Bind(switches, "BreastHair", true, "Enable one-way contact from breasts to hair on the same character and on other characters.");
+        const string physics = CollisionConfigMigration.Physics;
+        const string scaleUsage = " 1.0 uses the measured body radius. A value below 1.0 leaves clearance. Zero or a negative value disables this collider.";
+        RootRadiusScale = Config.Bind(physics, "BreastRootCapsuleRadiusScale", 1f,
+            NumericSetting.Description("Radius scale for the first capsule. The outer end of its rear cap aligns with bust01." + scaleUsage, 0, 2));
+        MiddleRadiusScale = Config.Bind(physics, "BreastMidCapsuleRadiusScale", 1f,
+            NumericSetting.Description("Radius scale for the second capsule, which runs from bust02 to bust03." + scaleUsage, 0, 2));
+        TipRadiusScale = Config.Bind(physics, "BreastTipSphereRadiusScale", 1f,
+            NumericSetting.Description("Radius scale for the tip sphere, centered between bust03 and the accessory attachment point." + scaleUsage, 0, 2));
+        LimitRatio = Config.Bind(physics, "CollisionLimitHeightRatio", .06f,
+            NumericSetting.Description("Maximum correction from combined sphere, capsule, and ground contacts, measured as a fraction of character height. Zero or a negative value disables the cap.", .001f, .15f));
+        MaxCharacters = Config.Bind(CollisionConfigMigration.Performance, "MaxCharacters", 4,
+            NumericSetting.Description("Maximum number of loaded high-detail characters that receive added collision. Zero or a negative value disables the plugin's added collision.", 1, 12));
+        GroundMask = Config.Bind(CollisionConfigMigration.Advanced, "GroundLayerMask", -5, "Unity layer mask for ground queries. Characters and triggers are excluded.");
+        GroundNormal = Config.Bind(CollisionConfigMigration.Ground, "BreastGroundMinNormalY", .35f,
+            NumericSetting.Description("Minimum upward component of a support surface normal. Uses the existing setting.", .05f, 1));
+        EnableLogging = Config.Bind(CollisionConfigMigration.Advanced, "EnableLogging", false, "Enable native spring, collision contact, and runtime error logging. The default records basic startup messages. Enable Diagnostics for detailed traces. Changes take effect immediately.");
+        Diagnostics = Config.Bind(CollisionConfigMigration.Advanced, "Diagnostics", false, "Enable detailed traces with EnableLogging also turned on. Every 5 seconds, BepInEx/LogOutput.log records character binding, breast collider geometry, arm filtering, contacts, solver inputs, and actual displacement.");
+        ShowStatusOverlay = Config.Bind(CollisionConfigMigration.Advanced, "ShowStatusOverlay", false, "Show the native collision status overlay.");
         try
         {
         Runtime = new NativeCollisionRuntime(this);
         harmony = new Harmony(Id);
-        NativeSpringBinding.Install(harmony, message => Log.LogInfo("[Native spring] " + message));
+        NativeSpringBinding.Install(harmony, message => { if (EnableLogging.Value) Log.LogInfo("[Native spring] " + message); });
         NativeBodyContacts.Install(harmony);
+        harmony.Patch(AccessTools.Method(typeof(HumanBody), nameof(HumanBody.UpdateShapeBody), Type.EmptyTypes),
+            postfix: new HarmonyMethod(typeof(Plugin), nameof(BodyShapeChanged)));
+        harmony.Patch(AccessTools.Method(typeof(HumanBody), nameof(HumanBody.LateUpdate), Type.EmptyTypes),
+            prefix: new HarmonyMethod(typeof(Plugin), nameof(BeforeBodyLateUpdate)),
+            postfix: new HarmonyMethod(typeof(Plugin), nameof(AfterBodyLateUpdate)));
+        // The maker's slider callbacks also write shape values directly.
+        harmony.Patch(AccessTools.Method(typeof(BreastEdit), "_CreateCategory_b__8_7", new[] { typeof(int), typeof(float) }),
+            postfix: new HarmonyMethod(typeof(Plugin), nameof(AfterMakerBreast)));
+        harmony.Patch(AccessTools.Method(typeof(NipEdit), "_CreateCategory_b__8_4", new[] { typeof(int), typeof(float) }),
+            postfix: new HarmonyMethod(typeof(Plugin), nameof(AfterMakerNip)));
         // Sample after MMD has written this frame's pose, but before Magica
         // captures transforms. The previous solve has completed its native jobs.
         harmony.Patch(AccessTools.Method(typeof(ClothManager), nameof(ClothManager.ClothUpdate)),
             prefix: new HarmonyMethod(typeof(Plugin), nameof(BeforeNativeSolve)) { priority = Priority.Last, after = new[] { "local.al.mmd" } },
             postfix: new HarmonyMethod(typeof(Plugin), nameof(AfterNativeSolve)));
         driver = AddComponent<CollisionDriver>();
-        Log.LogInfo($"AL Collision Plus {Version}: native BoneSpring collision enabled; no managed triangle solver or bone offsets. Pregnancy fluid collision remains native.");
+        Log.LogInfo($"AL Collision Plus {Version}: native BoneSpring with two breast capsules and a tip sphere per side.");
         }
         catch
         {
@@ -64,6 +89,19 @@ public sealed class Plugin : BasePlugin
 
     private static void BeforeNativeSolve() => Instance?.Runtime?.Step();
     private static void AfterNativeSolve() => Instance?.Runtime?.CaptureBreastContacts();
+
+    private static void BodyShapeChanged(HumanBody __instance) => Instance?.Runtime?.BodyShapeChanged(__instance);
+
+    private static void BeforeBodyLateUpdate(HumanBody __instance, out bool __state)
+        => __state = __instance._isUpdateShapeBody || __instance._isUpdateBustSize;
+
+    private static void AfterBodyLateUpdate(HumanBody __instance, bool __state)
+    {
+        if (__state) BodyShapeChanged(__instance);
+    }
+
+    private static void AfterMakerBreast(BreastEdit __instance) => BodyShapeChanged(__instance?._humanBody);
+    private static void AfterMakerNip(NipEdit __instance) => BodyShapeChanged(__instance?._humanBody);
     public override bool Unload()
     {
         Runtime?.Dispose();
@@ -86,3 +124,4 @@ public sealed class CollisionDriver : MonoBehaviour
         GUI.Box(new Rect(12, 12, 740, 54), plugin.Runtime.Status);
     }
 }
+

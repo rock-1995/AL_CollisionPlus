@@ -74,7 +74,7 @@ internal sealed class NativeBodyShape : IDisposable
 
     internal void TraceInputs(CollisionTrace trace, string scope)
     {
-        trace.Read("03-MeshDiscovery", scope, () =>
+        trace.Read("03-Mesh discovery", scope, () =>
         {
             var rows = new List<string> { $"cachedBreastSurface={BreastSurface!=null}, cachedBellyInputs={inputs.Count}, bellyFrame={CollisionTrace.Name(frameBone)}, cachedHitRoot={CollisionTrace.Name(hitRoot)}, currentHitRoot={CollisionTrace.Name(human.Body?.objHitBody)}, nextDiscover={CollisionTrace.F(nextDiscover)}" };
             var seen = new HashSet<int>();
@@ -95,7 +95,7 @@ internal sealed class NativeBodyShape : IDisposable
             rows.Add($"liveHelpers={seen.Count}");
             return string.Join("; ", rows);
         });
-        if (BreastSurface != null) trace.Read("03-CachedBreastMesh", scope, BreastSurface.DiagnosticState);
+        if (BreastSurface != null) trace.Read("03-Cached breast mesh", scope, BreastSurface.DiagnosticState);
     }
 
     internal NativeBodyShape(Human human)

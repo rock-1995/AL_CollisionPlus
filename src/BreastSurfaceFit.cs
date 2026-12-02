@@ -106,6 +106,69 @@ internal static class BreastSurfaceFit
         return length > 0 ? a + v * Math.Clamp(Vector3.Dot(p - a, v) / length, 0, 1) : a;
     }
 
+    internal static Vector3 ClosestSegments(Vector3 a, Vector3 b, Vector3 c, Vector3 d, out float second)
+    {
+        var u = b - a;
+        var v = d - c;
+        var delta = a - c;
+        float u2 = u.LengthSquared();
+        float v2 = v.LengthSquared();
+        float f = Vector3.Dot(v, delta);
+        float first = 0;
+        if (u2 == 0)
+            second = v2 > 0 ? Math.Clamp(f / v2, 0, 1) : 0;
+        else
+        {
+            float g = Vector3.Dot(u, delta);
+            if (v2 == 0)
+            {
+                second = 0;
+                first = Math.Clamp(-g / u2, 0, 1);
+            }
+            else
+            {
+                float uv = Vector3.Dot(u, v);
+                var cross = Vector3.Cross(u, v);
+                float denominator = cross.LengthSquared();
+                if (denominator > 0)
+                    first = Math.Clamp(Vector3.Dot(Vector3.Cross(v, delta), cross) / denominator, 0, 1);
+                second = (uv * first + f) / v2;
+                if (second < 0 || second > 1)
+                {
+                    second = Math.Clamp(second, 0, 1);
+                    first = Math.Clamp((uv * second - g) / u2, 0, 1);
+                }
+            }
+        }
+        return delta + u * first - v * second;
+    }
+
+    internal static float SegmentTriangleDistanceSquared(Vector3 start, Vector3 end, Vector3 a, Vector3 b, Vector3 c)
+    {
+        var normal = Vector3.Cross(b - a, c - a);
+        var axis = end - start;
+        float denominator = Vector3.Dot(axis, normal);
+        if (denominator != 0)
+        {
+            float t = Vector3.Dot(a - start, normal) / denominator;
+            if (t >= 0 && t <= 1)
+            {
+                var point = start + axis * t;
+                if (Vector3.Dot(normal, Vector3.Cross(b - a, point - a)) >= 0 &&
+                    Vector3.Dot(normal, Vector3.Cross(c - b, point - b)) >= 0 &&
+                    Vector3.Dot(normal, Vector3.Cross(a - c, point - c)) >= 0)
+                    return 0;
+            }
+        }
+        // A non-intersecting pair reaches its minimum at an axis endpoint
+        // or a triangle edge, including a segment parallel to the face.
+        float squared = MathF.Min(Vector3.DistanceSquared(start, Closest(start, a, b, c)),
+            Vector3.DistanceSquared(end, Closest(end, a, b, c)));
+        squared = MathF.Min(squared, ClosestSegments(start, end, a, b, out _).LengthSquared());
+        squared = MathF.Min(squared, ClosestSegments(start, end, b, c, out _).LengthSquared());
+        return MathF.Min(squared, ClosestSegments(start, end, c, a, out _).LengthSquared());
+    }
+
     // Magica samples the depth curve at 16 locations. A straight line preserves
     // both measured values even when the middle bone falls between samples.
     internal static float CurveStart(float middle, float tip, float depth) =>

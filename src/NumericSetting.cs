@@ -20,7 +20,7 @@ internal sealed class NumericSetting
     internal static ConfigDescription Description(string description, float minimum, float maximum)
     {
         var editor = new NumericSetting(minimum, maximum);
-        return new ConfigDescription(description + " The slider limits mouse input. Typed values can exceed this range.", null,
+        return new ConfigDescription(description + " The slider range applies when dragging. You can type values outside that range.", null,
             new ConfigurationManagerAttributes { CustomDrawer = editor.Draw });
     }
 
