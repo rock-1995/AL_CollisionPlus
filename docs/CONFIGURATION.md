@@ -1,22 +1,23 @@
 # Configuration
 
-Open BepInEx Configuration Manager or edit `BepInEx/config/local.al.collisionplus.cfg`
-with the game closed.
+Use F1 with BepInEx Configuration Manager, or edit `BepInEx/config/local.al.collisionplus.cfg` while the game is closed. Existing settings migrate automatically to the English section names.
 
-| Key | Default | Purpose |
+| Setting | Default | Purpose |
 | --- | --- | --- |
-| `Enabled` | true | Enable the plugin. Turning it off detaches added colliders and restores the original breast settings. |
-| `BreastAbdomen` | true | Contact with the abdomen, including pregnancy belly inputs. |
-| `BreastBody` | true | Contact with arms, palms, legs, and other characters' breasts. |
-| `BreastGround` | true | Contact with nearby supporting surfaces. |
-| `BreastHair` | true | Allow breasts to push hair in one direction. |
-| `BreastRadiusScale` | 1 | Scale the breast spheres fitted to the body mesh. Values at or below zero disable added collision. |
-| `CollisionLimitHeightRatio` | 0.06 | Limit the combined correction as a fraction of height. Values at or below zero remove this limit. |
-| `BreastGroundMinNormalY` | 0.35 | Minimum upward component of a support-surface normal. |
-| `MaxCharacters` | 4 | Number of loaded high-detail characters to process. Values at or below zero disable added collision. |
-| `GroundLayerMask` | -5 | Unity layer mask for ground queries. Characters and triggers are excluded. |
-| `Diagnostics` | false | Log contact processing and measured displacement every five seconds. |
-| `ShowStatusOverlay` | false | Display native binding status. |
+| `Enabled` | true | Enable added collision. Turning it off restores the original breast physics settings. |
+| `BreastAbdomen` | true | Enable abdomen contact, including pregnancy belly inputs. |
+| `BreastBody` | true | Enable contact with arms, palms, legs, and other characters' breasts. |
+| `BreastGround` | true | Enable contact with nearby support surfaces. |
+| `BreastHair` | true | Enable one-way contact from breasts to hair. |
+| `BreastRootCapsuleRadiusScale` | 1 | Scale the first capsule, whose rear cap aligns with `bust01`. |
+| `BreastMidCapsuleRadiusScale` | 1 | Scale the second capsule, which runs from `bust02` to `bust03`. |
+| `BreastTipSphereRadiusScale` | 1 | Scale the sphere between `bust03` and the accessory attachment point. |
+| `CollisionLimitHeightRatio` | 0.06 | Cap combined contact correction as a fraction of character height. Zero or less disables the cap. |
+| `BreastGroundMinNormalY` | 0.35 | Minimum upward component of a support surface normal. |
+| `MaxCharacters` | 4 | Maximum number of loaded high-detail characters to process. Zero or less disables added collision. |
+| `GroundLayerMask` | -5 | Unity layer mask used for ground queries. |
+| `EnableLogging` | false | Enable native spring, contact, and runtime error logging. |
+| `Diagnostics` | false | Record detailed traces every five seconds when `EnableLogging` is on. |
+| `ShowStatusOverlay` | false | Show native collision status. |
 
-The radius multiplier replaces `BreastRadiusHeightRatio` from 0.2.x. Start with
-the default, then adjust gradually. Extreme shapes or poses can still clip.
+Radius scales use the measured body radius at 1.0. Set a scale to zero or less to disable that collider.
